@@ -6,12 +6,29 @@ import os
 from collections import deque
 from time import monotonic
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 MAX_BODY = 16_384
 MAX_QUESTION = 2_000
 MAX_REQUESTS_PER_MINUTE = 12
+OPENAI_ERROR_CODES = {
+    "insufficient_quota", "invalid_api_key", "model_not_found",
+    "rate_limit_exceeded", "billing_hard_limit_reached",
+    "invalid_request_error", "unsupported_country_region_territory",
+}
+
+
+def report_openai_error(error):
+    code = "unknown"
+    try:
+        body = json.loads(error.read(8192))
+        candidate = body.get("error", {}).get("code")
+        if isinstance(candidate, str) and candidate in OPENAI_ERROR_CODES:
+            code = candidate
+    except (ValueError, OSError, AttributeError):
+        pass
+    print(f"not_ai_upstream_error status={error.code} code={code}", flush=True)
 
 
 def answer(question, api_key, model):
@@ -94,7 +111,12 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             result = answer(question.strip(), self.server.api_key, self.server.model)
-        except (URLError, OSError, ValueError, KeyError, TypeError):
+        except HTTPError as error:
+            report_openai_error(error)
+            error.close()
+            return self.respond(502, {"error": "Yapay zekâ hizmeti yanıt veremedi."})
+        except (URLError, OSError, ValueError, KeyError, TypeError) as error:
+            print(f"not_ai_upstream_error category={type(error).__name__}", flush=True)
             return self.respond(502, {"error": "Yapay zekâ hizmeti yanıt veremedi."})
         self.respond(200, {"answer": result})
 
